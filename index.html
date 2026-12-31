@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>광고 현황 대시보드</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; } [hidden] { display: none !important; }
+body { margin: 0; background: #f7f8fa; color: #14161c; font-family: Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; font-size: 15px; line-height: 1.5; }
+#dash-root { max-width: 1600px; margin: 0 auto; padding: 16px; }
+h1, h2, h3, p { margin-top: 0; } table { border-collapse: collapse; } button, select { font: inherit; }
+.dash-select { border: 1px solid #e3e8f2; border-radius: 10px; background: #fff; padding: 7px 12px; color: inherit; }
+#dash-root svg { max-width: 100%; display: block; }
+.ad-update .site-note { font-size: 11px; color: #7fa8ff; text-align: right; }
+.ad-req, .nv-do button, .nv-skipped { display: none !important; }
+.nv-do:not(:has(.st)) { display: none !important; }
+#dash-root .ad-kpi-value { font-size: clamp(19px, 1.35vw, 26px); }
+@media (max-width: 760px) { #dash-root { padding: 10px; } #dash-root .ad-main { width: 100%; } #dash-root .ad-nav { align-self: stretch; } #dash-root .ad-kpi-value { font-size: 20px; } }
+#gate { min-height: 100vh; display: grid; place-items: center; padding: 20px; background: linear-gradient(180deg, #111216 0%, #141a2c 55%, #1b2b5e 100%); }
+#gate form { background: #fff; border-radius: 20px; padding: 32px; width: min(380px, 100%); }
+#gate h1 { font-size: 22px; font-weight: 800; margin: 0 0 6px; } #gate p { color: #6b7385; margin: 0 0 18px; font-size: 14px; }
+#gate input[type=password] { width: 100%; padding: 12px 14px; border: 1px solid #cfd6e4; border-radius: 10px; font: inherit; }
+#gate label.keep { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #6b7385; margin: 12px 0 16px; }
+#gate button { width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #2d6bff; color: #fff; font-weight: 700; cursor: pointer; }
+#gate button:disabled { opacity: .6; } #msg { color: #c62f35; font-size: 13px; min-height: 20px; margin: 10px 0 0; }
+</style></head><body>
+<div id="gate"><form><h1>광고 현황 대시보드</h1><p>비밀번호를 입력하면 열립니다.</p>
+<input type="password" aria-label="비밀번호" autocomplete="current-password" autofocus>
+<label class="keep"><input type="checkbox"> 이 기기에서 기억하기</label><button>열기</button><div id="msg" role="alert"></div></form></div>
+<div id="dash-root" hidden></div>
+<script src="d3.min.js"></script><script src="runtime.js"></script>
+<script>
+(async () => {
+  const KEY = 'ad-dashboard-key', gate = document.getElementById('gate'), form = gate.querySelector('form'), msg = document.getElementById('msg');
+  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), to64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b)));
+  const load = async () => { const r = await fetch('data.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) throw new Error('load'); return r.json(); };
+  let stamp = null;
+  const open = async (bits, enc) => {
+    const key = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
+    const buf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(enc.iv) }, key, b64(enc.data));
+    const S = JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+    stamp = enc.iv; window.SITE_AT = S.at; gate.hidden = true; document.getElementById('dash-root').hidden = false; window.startSite(S, d3);
+  };
+  const saved = sessionStorage.getItem(KEY) || localStorage.getItem(KEY);
+  if (saved) try { await open(b64(saved), await load()); } catch (e) { if (e.name === 'OperationError') { sessionStorage.removeItem(KEY); localStorage.removeItem(KEY); } }
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault(); const btn = form.querySelector('button'), input = form.querySelector('input[type=password]'); btn.disabled = true; msg.textContent = '';
+    try {
+      const enc = await load();
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(input.value.trim()), 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(enc.salt), iterations: enc.iterations }, base, 256);
+      await open(bits, enc); (form.querySelector('[type=checkbox]').checked ? localStorage : sessionStorage).setItem(KEY, to64(bits));
+    } catch (e) { msg.textContent = e.name === 'OperationError' ? '비밀번호가 맞지 않습니다.' : '불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.'; }
+    btn.disabled = false;
+  });
+  // 업데이트 버튼: 사이트에 새로 올라온 데이터가 있으면 불러온다 (수집 자체는 1시간마다 예약 작업이 한다)
+  const NOTE = 'ad-site-note', say = (t) => document.querySelectorAll('.ad-update').forEach((box) => {
+    let n = box.querySelector('.site-note'); if (!n) { n = document.createElement('span'); n.className = 'site-note'; n.setAttribute('role', 'status'); box.append(n); } n.textContent = t; });
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest && ev.target.closest('#ad-refresh, #nv-refresh, #ga-refresh'); if (!b) return;
+    ev.stopImmediatePropagation(); ev.preventDefault(); if (b.dataset.busy) return; b.dataset.busy = '1'; say('확인하는 중…');
+    try {
+      if ((await load()).iv !== stamp) { sessionStorage.setItem(NOTE, '새 데이터를 불러왔습니다'); location.reload(); return; }
+      say('지금 보는 것이 가장 최근 데이터입니다');
+    } catch { say('불러오지 못했습니다. 잠시 뒤 다시 눌러 주세요'); }
+    delete b.dataset.busy;
+  }, true);
+  if (stamp && sessionStorage.getItem(NOTE)) say(sessionStorage.getItem(NOTE)); sessionStorage.removeItem(NOTE);
+  // 새 데이터가 올라오면 화면을 다시 연다 (10분마다 확인)
+  setInterval(async () => { if (!stamp || document.hidden) return; try { if ((await load()).iv !== stamp && (sessionStorage.getItem(KEY) || localStorage.getItem(KEY))) location.reload(); } catch {} }, 600e3);
+})();
+</script></body></html>
